@@ -27,6 +27,8 @@ dependencies:
   pointycastle:
   nop: ^0.2.0+3
   meta: any
+  encrypt: ^5.0.3
+  socks5_proxy: ^2.1.1
 
 dependency_overrides:
   tg_api:

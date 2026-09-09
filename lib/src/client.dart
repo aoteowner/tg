@@ -2,20 +2,17 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:archive/archive.dart';
 import 'package:nop/nop.dart' as nop;
+import 'package:socks5_proxy/socks.dart';
+import 'package:tg/tg.dart';
 import 'package:tg_api/account.dart';
 import 'package:tg_api/api.dart';
 import 'package:tg_api/auth.dart';
 import 'package:tg_api/help.dart';
 
-import 'auth_key.dart';
-import 'decoders.dart';
 import 'diffie_hellman.dart';
 import 'encoders.dart';
 import 'frame.dart';
-import 'obfuscation.dart';
-import 'tg_task_mixin.dart';
 
 Future<AuthorizationKey> getTgAuthKey(
   Stream<Uint8List> receiver,
@@ -26,45 +23,6 @@ Future<AuthorizationKey> getTgAuthKey(
   return AuthKeyClient(sender, receiver, obfuscation).exchangeAndClosed(dcId);
 }
 
-/// 接收
-class MessageReceiver with HandleMessageMixin {
-  MessageReceiver({required this.tgTask});
-
-  StreamSubscription? _sub;
-
-  void close() {
-    _sub?.cancel();
-    _transformer?.dispose();
-  }
-
-  @override
-  final TgTaskBase tgTask;
-  AuthorizationKey? _key;
-  BaseTransformer? _transformer;
-
-  void upateAuthKey(AuthorizationKey key, Obfuscation obfuscation) {
-    _sub?.cancel();
-    _transformer?.dispose();
-    final t = _transformer = BaseTransformer(obfuscation, key.key);
-    _sub = t.stream.listen(listener, onError: onError, onDone: onDone);
-    _key = key;
-  }
-
-  void onError(dynamic error, dynamic stack) {
-    tgTask.reconnect(error, stack);
-  }
-
-  void onDone() {
-    nop.Log.w('messageReciver done.');
-  }
-
-  @override
-  void updateSalt(int newSalt) {
-    _key?.salt = newSalt;
-  }
-}
-
-/// 发送
 final class AuthKeyData {
   AuthKeyData();
   AuthorizationKey? _key;
@@ -98,93 +56,174 @@ final class AuthKeyData {
   }
 }
 
-final class MessageIo with Messager implements TgTaskBase {
-  MessageIo._(
-    this._keyData,
-    this.apiId,
-    this.appVersion,
-    this.langCode,
-    this.onReceive,
-    this.onReconnect,
-  );
-  late final TgTask tgTask = TgTask(this);
+enum ConnectionType {
+  connectionStart,
+  connectionSuccess,
+  connectionClosed,
+  connectionDone,
+  connectionTimeout,
+}
 
-  final AuthKeyData _keyData;
-  late final receiver = MessageReceiver(tgTask: this);
-  final int apiId;
-  DcOption? dcOption;
+mixin TgClientInterface {
+  int get apiId;
+  String get appVersion;
+  String? get langCode;
+  AuthKeyData get authData;
 
-  AuthorizationKey? get key => _keyData.key;
+  Duration? pingInterval;
+
+  ProxySettings? get proxySettings;
+
+  MtTask createTask(TlMethod method);
+  void receiveData(Frame frame);
+  void onError(dynamic error, dynamic stack) {}
+
+  void updateConnectionStatus(ConnectionType type, TgAuthClient delegate);
+
+  void connectStart(TgAuthClient delegate) {
+    updateConnectionStatus(ConnectionType.connectionStart, delegate);
+  }
+
+  void connectSuccess(TgAuthClient delegate) {
+    updateConnectionStatus(ConnectionType.connectionSuccess, delegate);
+  }
+
+  void timeout(TgAuthClient delegate) {
+    updateConnectionStatus(ConnectionType.connectionTimeout, delegate);
+  }
+
+  void connectionClosed(TgAuthClient delegate) {
+    updateConnectionStatus(ConnectionType.connectionClosed, delegate);
+  }
+
+  void onDone(TgAuthClient delegate) {
+    nop.Log.w('messageReciver done.');
+    updateConnectionStatus(ConnectionType.connectionDone, delegate);
+  }
+}
+
+final class TgAuthClient {
+  TgAuthClient({required this.client, required this.dcOption});
+
+  AuthKeyData get keyData => client.authData;
+
+  int get apiId => client.apiId;
+  String? get langCode => client.langCode;
+  String get appVersion => client.appVersion;
+
+  final DcOption dcOption;
+  final TgClientInterface client;
+
+  PingTask? _pingTask;
+  Socket? _socket;
+
+  var _isClosed = false;
+  bool get isClosed => _isClosed;
+
+  Duration? _pingInterval;
+  Duration? get pingInverval => _pingInterval;
+
+  set pingInverval(Duration? v) {
+    _pingInterval = v;
+    _pingTask?.setPingInterval(v);
+  }
 
   Uint8List encrypt(TlObject obj, IdSeq idSeq, int sessionId) {
-    return _keyData.encrypt(obj, idSeq, sessionId);
+    return keyData.encrypt(obj, idSeq, sessionId);
   }
 
-  factory MessageIo({
-    required int apiId,
-    required String appVersion,
-    required String? langCode,
-    required void Function() onReconnect,
-    required void Function(TlObject) onReceive,
-  }) {
-    return MessageIo._(
-      AuthKeyData(),
-      apiId,
-      appVersion,
-      langCode,
-      onReceive,
-      onReconnect,
-    );
-  }
-  Socket? _socket;
-  Future<void> connect(Socket socket, DcOption dcOption) async {
-    _keyData.updateObf(dcOption.id);
+  Future<void>? _connectTask;
+  Future<void> connect() => _connectTask ??= _connect();
+
+  Future<void> _connect() async {
+    if (_isClosed) {
+      return;
+    }
     _socket = null;
-    final obf = _keyData.obfuscation;
-    newSessionId();
+
+    client.connectStart(this);
+    final socket = await dcOption.createSocket(client.proxySettings);
+
+    if (_isClosed) {
+      socket.destroy();
+      return;
+    }
+
+    keyData.updateObf(dcOption.id);
+    final obf = keyData.obfuscation;
 
     socket.add(obf.preamble);
     final receiver = socket.asBroadcastStream();
     final key =
-        _keyData.key ?? await getTgAuthKey(receiver, socket, obf, dcOption.id);
-    _socket = socket;
+        keyData.key ?? await getTgAuthKey(receiver, socket, obf, dcOption.id);
 
+    if (_isClosed) return;
+    socket.done.whenComplete(onDone);
+
+    _socket = socket;
     _init = false;
-    update(key);
+
     receiver.listen(
-      onData,
+      _onData,
       onDone: () {
         if (_socket == socket) {
           _socket = null;
         }
       },
+      onError: (e, s) {
+        if (_socket == socket) {
+          _socket = null;
+        }
+      },
+    );
+
+    _update(key);
+    _pingTask?.close();
+    _pingInterval = client.pingInterval;
+    _pingTask = PingTask(this)..setPingInterval(_pingInterval);
+    client.connectSuccess(this);
+  }
+
+  void _onData(Uint8List bytes) {
+    _transformer?.readFrame(bytes);
+    if (_pingTask?.pingKey != null) {
+      _pingTask?.pingKey = null;
+    }
+  }
+
+  void onDone() {
+    if (_isClosed) return;
+    close();
+    client.onDone(this);
+  }
+
+  void _update(AuthorizationKey key) {
+    _upateAuthKey(key, keyData.obfuscation);
+    keyData.updateAuthKey(key);
+  }
+
+  StreamSubscription? _sub;
+  BaseTransformer? _transformer;
+
+  void _upateAuthKey(AuthorizationKey key, Obfuscation obfuscation) {
+    _sub?.cancel();
+    _transformer?.dispose();
+    final t = _transformer = BaseTransformer(obfuscation, key.key);
+    _sub = t.stream.listen(
+      client.receiveData,
+      onError: client.onError,
+      onDone: onDone,
     );
   }
 
-  void onData(Uint8List data) {
-    receiver._transformer?.readFrame(data);
-  }
-
-  final void Function() onReconnect;
-  void update(AuthorizationKey key) {
-    receiver.upateAuthKey(key, _keyData.obfuscation);
-    _keyData.updateAuthKey(key);
-    tgTask.resend();
-  }
-
-  void updateAuthKey(AuthorizationKey? key) {
-    _keyData.updateAuthKey(key);
-  }
-
   static final rng = Random();
-
   static int generateSessionId() => rng.nextInt(1 << 31);
 
   /// Telegram session
-  var _tgTempSession = generateSessionId();
+  final _tgTempSession = generateSessionId();
 
   var _init = false;
-  @override
+
   void send(MtTask task) {
     final socket = _socket;
     if (socket != null) {
@@ -196,8 +235,6 @@ final class MessageIo with Messager implements TgTaskBase {
     }
   }
 
-  final String? langCode;
-  final String appVersion;
   TlMethod wrapInLayer(TlMethod method, bool inited) {
     if (!inited) {
       method = InitConnectionMethod(
@@ -226,94 +263,110 @@ final class MessageIo with Messager implements TgTaskBase {
   }
 
   void close() {
-    receiver.close();
-    tgTask.close();
-  }
-
-  @override
-  void complete(Result<TlObject> result, Object id) {
-    tgTask.complete(result, id);
-  }
-
-  final void Function(TlObject data) onReceive;
-  @override
-  void onReceiverData(TlObject data) {
-    onReceive.call(data);
-  }
-
-  @override
-  void removeAndCreateNew(int? id) {
-    tgTask.removeAndCreateNew(id);
-  }
-
-  @override
-  void reconnect(Object? error, stack) {
-    nop.Log.e('$error\n$stack');
-    onReconnect();
-  }
-
-  void newSessionId() {
-    _tgTempSession = generateSessionId();
-    tgTask.idSeq.resetSeqno(0);
+    if (_isClosed) return;
+    _isClosed = true;
+    client.connectionClosed(this);
+    _socket?.destroy();
+    _socket = null;
+    _sub?.cancel();
+    _pingTask?.close();
+    _transformer?.dispose();
   }
 }
 
-abstract mixin class TgTaskBase {
-  void removeAndCreateNew(int? id);
-  void complete(Result result, Object id);
+final class PingTask {
+  PingTask(this.delegate);
+  Timer? _pingTimer;
+  var _isClosed = false;
 
-  void onReceiverData(TlObject data);
+  TgClientInterface get client => delegate.client;
+  final TgAuthClient delegate;
+  bool get isClosed => _isClosed;
 
-  void reconnect(Object? error, dynamic stack);
-}
+  Duration? _pingInterval;
 
-mixin HandleMessageMixin {
-  TgTaskBase get tgTask;
-
-  void updateSalt(int newSalt);
-
-  void listener(Frame frame) {
-    _handleIncomingMessage(frame.message);
+  void setPingInterval(Duration? interval) {
+    _pingInterval = interval;
+    startPing();
   }
 
-  void _handleIncomingMessage(TlObject msg) {
-    switch (msg) {
-      case MessageHash():
-        _handleIncomingMessage(msg.body);
-      case MessageContainer():
-        for (final message in msg.messages) {
-          _handleIncomingMessage(message);
-        }
+  void startPing() {
+    final interval = _pingInterval;
+    _pingTimer?.cancel();
+    if (interval == null) return;
+    if (isClosed) return;
 
-      case BadServerSaltHashedab447b salt:
-        updateSalt(salt.newServerSalt);
-        tgTask.removeAndCreateNew(msg.badMsgId);
+    _pingTimer = Timer(interval, _start);
+  }
 
-      case RpcResult():
-        final result = msg.result;
-        switch (result) {
-          case RpcError():
-            tgTask.complete(Result.error(result), msg.reqMsgId);
-          case GzipPacked():
-            final gZippedData = const GZipDecoder().decodeBytes(
-              result.packedData,
-            );
-            final newObj = BinaryReader(gZippedData).readObject();
-            final newRpcResult = RpcResult(
-              reqMsgId: msg.reqMsgId,
-              result: newObj,
-            );
-            _handleIncomingMessage(newRpcResult);
-          case _:
-            tgTask.complete(Result.ok(msg.result), msg.reqMsgId);
-        }
+  Object? pingKey;
 
-      case GzipPacked():
-        final gZippedData = const GZipDecoder().decodeBytes(msg.packedData);
-        final newObj = BinaryReader(gZippedData).readObject();
-        _handleIncomingMessage(newObj);
-      case var v:
-        tgTask.onReceiverData(v);
+  void _start() {
+    final interval = _pingInterval;
+    if (interval == null) return;
+    if (_isClosed) return;
+
+    _ping(interval);
+    _pingTimer?.cancel();
+    final local = pingKey = Object();
+    _pingTimer = Timer(interval, () {
+      if (pingKey == local) {
+        _reconnect();
+        assert(nop.Log.e('timeout.'));
+      } else {
+        startPing();
+        assert(nop.Log.w('timeout ignore.'));
+      }
+    });
+  }
+
+  void _reconnect() {
+    if (_isClosed) return;
+    client.timeout(delegate);
+  }
+
+  MtTask? _lastPingTask;
+  Future<void> _ping(Duration interval) async {
+    final id = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    _lastPingTask?.completeError();
+
+    if (_isClosed) return;
+
+    final task = _lastPingTask = client.createTask(
+      PingDelayDisconnectMethod(
+        pingId: id,
+        disconnectDelay: interval.inSeconds * 2,
+      ),
+    );
+
+    final res = await task.future;
+    _lastPingTask = null;
+    assert(nop.Log.w("pong ${res.result?.msgId}"));
+
+    if (res.result case Pong pong?) {
+      startPing();
+      assert(pong.pingId == id || nop.Log.e('ping error.'));
+    }
+  }
+
+  void close() {
+    _isClosed = true;
+
+    _pingTimer?.cancel();
+    _pingTimer = null;
+  }
+}
+
+extension on DcOption {
+  Future<Socket> createSocket(ProxySettings? proxy) async {
+    if (proxy case var proxy?) {
+      return SocksTCPClient.connect([proxy], InternetAddress(ipAddress), port);
+    } else {
+      return Socket.connect(
+        ipAddress,
+        port,
+        timeout: const Duration(seconds: 5),
+      );
     }
   }
 }

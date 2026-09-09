@@ -4,7 +4,6 @@ import 'package:nop/nop.dart' as l;
 import 'package:tg/src/extensions.dart';
 import 'package:tg/tg.dart';
 import 'package:tg_api/api.dart';
-import 'package:tg_api/mtproto_api.dart';
 
 import 'crypto.dart';
 import 'encoders.dart';
@@ -12,7 +11,7 @@ import 'frame.dart';
 import 'private.dart';
 import 'public_keys.dart';
 
-class AuthKeyClient extends MtprotoApiClient with Messager {
+class AuthKeyClient extends MtprotoApiClient with TgTask {
   AuthKeyClient._(this.sender, this.obfuscation);
 
   factory AuthKeyClient(
@@ -40,22 +39,23 @@ class AuthKeyClient extends MtprotoApiClient with Messager {
     _sub = _uot.stream.listen(_onMessage);
   }
 
+  @override
   void close() {
     _subRe.cancel();
     _sub.cancel();
     _uot.dispose();
-    tgTask.close();
+    super.close();
   }
 
   bool _isClosed = false;
   void _onDone() {
     _isClosed = true;
-    tgTask.close();
+    close();
   }
 
   void _onError(Object e) {
     _isClosed = true;
-    tgTask.close();
+    close();
   }
 
   final Obfuscation obfuscation;
@@ -67,19 +67,19 @@ class AuthKeyClient extends MtprotoApiClient with Messager {
     switch (msg) {
       case ResPQ():
         final key = msg.nonce.toString();
-        tgTask.complete(Result.ok(msg), key);
+        complete(Result.ok(msg), key);
       case ServerDHParamsOk():
         final key = '${msg.nonce}-${msg.serverNonce}';
-        tgTask.complete(Result.ok(msg), key);
+        complete(Result.ok(msg), key);
       case DhGenOk():
         final key = '${msg.nonce}-${msg.serverNonce}';
-        tgTask.complete(Result.ok(msg), key);
+        complete(Result.ok(msg), key);
       case DhGenRetry():
         final key = '${msg.nonce}-${msg.serverNonce}';
-        tgTask.complete(Result.ok(msg), key);
+        complete(Result.ok(msg), key);
       case DhGenFail():
         final key = '${msg.nonce}-${msg.serverNonce}';
-        tgTask.complete(Result.ok(msg), key);
+        complete(Result.ok(msg), key);
     }
   }
 
@@ -252,7 +252,7 @@ class AuthKeyClient extends MtprotoApiClient with Messager {
       answer.skip(20).take(answer.length - paddingLength - 20).toList(),
     );
 
-    print('${hexToStr(answerHash)} == ${hexToStr(hash)}');
+    l.Log.w('${hexToStr(answerHash)} == ${hexToStr(hash)}');
 
     final gA = bigEndianInteger(answerObj.gA);
     final dhPrime = bigEndianInteger(answerObj.dhPrime);
@@ -355,18 +355,17 @@ class AuthKeyClient extends MtprotoApiClient with Messager {
     sender.add(Uint8List.fromList(buffer));
   }
 
-  late final tgTask = TgTask(this);
-
   @override
-  Future<Result<TlObject>> invoke(TlMethod method,{int? position = 0}) {
+  Future<Result<TlObject>> invoke(TlMethod method, {int? position = 0}) {
     if (_isClosed) {
       return Future.value(
         Result.error(RpcError(errorCode: -1, errorMessage: 'closed.')),
       );
     }
-    return tgTask.createTask(method).future;
+    return createTask(method).future;
   }
 
   @override
   bool get preferEncryption => false;
+
 }

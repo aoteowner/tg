@@ -1,26 +1,31 @@
 import 'dart:async';
 
+import 'package:archive/archive.dart';
 import 'package:tg_api/api.dart';
 
 import 'encoders.dart';
+import 'frame.dart';
 
-final class TgTask {
-  TgTask(this.messager);
-  final Messager messager;
+mixin TgTask {
   final idSeq = MessageIdSequenceGenerator();
 
-  IdSeq get nextTaskId => idSeq.next(messager.preferEncryption);
+  bool get preferEncryption;
+  IdSeq get nextTaskId => idSeq.next(preferEncryption);
+
+  void send(MtTask task);
 
   final _tasks = <Object, MtTask>{};
 
+  bool get taskIdle => _tasks.isEmpty;
+
   Object getKey(MtTask task) {
-    return messager.getKey(task);
+    return task.idSeq.id;
   }
 
   MtTask createTask(TlMethod method) {
     final task = MtTask(nextTaskId, method);
     _tasks[getKey(task)] = task;
-    messager.send(task);
+    send(task);
     return task;
   }
 
@@ -29,7 +34,7 @@ final class TgTask {
     if (oldTask != null) {
       final newTask = oldTask._copy(nextTaskId);
       _tasks[getKey(newTask)] = newTask;
-      messager.send(newTask);
+      send(newTask);
     }
   }
 
@@ -58,6 +63,63 @@ final class TgTask {
   }
 }
 
+mixin HandleMessageMixin on TgTask {
+  void updateSalt(int newSalt);
+  void onReceiverData(TlObject data);
+
+  void receiveData(Frame frame) {
+    _handleIncomingMessage(frame.message);
+  }
+
+  void _handleIncomingMessage(TlObject msg) {
+    switch (msg) {
+      case MessageHash():
+        _handleIncomingMessage(msg.body);
+      case MessageContainer():
+        for (final message in msg.messages) {
+          _handleIncomingMessage(message);
+        }
+
+      case BadServerSaltHashedab447b salt:
+        updateSalt(salt.newServerSalt);
+        removeAndCreateNew(msg.badMsgId);
+
+      case RpcResult():
+        final result = msg.result;
+        switch (result) {
+          case RpcError():
+            complete(Result.error(result), msg.reqMsgId);
+          case GzipPacked():
+            final gZippedData = const GZipDecoder().decodeBytes(
+              result.packedData,
+            );
+            final newObj = BinaryReader(gZippedData).readObject();
+            final newRpcResult = RpcResult(
+              reqMsgId: msg.reqMsgId,
+              result: newObj,
+            );
+            _handleIncomingMessage(newRpcResult);
+          case _:
+            complete(Result.ok(msg.result), msg.reqMsgId);
+        }
+
+      case GzipPacked():
+        final gZippedData = const GZipDecoder().decodeBytes(msg.packedData);
+        final newObj = BinaryReader(gZippedData).readObject();
+        _handleIncomingMessage(newObj);
+      case var v:
+        try {
+          final msgId = v.msgId ?? '';
+          if (!complete(Result.ok(msg), msgId)) {
+            onReceiverData(v);
+          }
+        } catch (_) {
+          onReceiverData(v);
+        }
+    }
+  }
+}
+
 final class MtTask {
   MtTask(this.idSeq, this.method, [Completer<Result>? c])
     : _completer = c ?? Completer<Result>();
@@ -73,6 +135,7 @@ final class MtTask {
   Future<Result> get future => _completer.future;
 
   void _complete(Result value) {
+    if (_completer.isCompleted) return;
     _completer.complete(value);
   }
 
@@ -87,14 +150,4 @@ final class MtTask {
     if (_completer.isCompleted) return;
     _completer.complete(Result.ok(value));
   }
-}
-
-abstract mixin class Messager {
-  Object getKey(MtTask task) {
-    return task.idSeq.id;
-  }
-
-  bool get preferEncryption => true;
-
-  void send(MtTask task) {}
 }

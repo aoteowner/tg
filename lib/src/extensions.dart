@@ -28,8 +28,8 @@ extension RandomExt on Random {
     final end = offset + count;
 
     for (int i = offset; i < end; i++) {
-      buffer[i] = (i + 1) % 256;
-      //buffer[i] = rng.nextInt(256);
+      // buffer[i] = (i + 1) % 256;
+      buffer[i] = rng.nextInt(256);
     }
   }
 }

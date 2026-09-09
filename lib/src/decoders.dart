@@ -18,7 +18,7 @@ class BaseTransformer {
   final _streamController = StreamController<Frame>.broadcast();
   Stream<Frame> get stream => _streamController.stream;
 
-  final Obfuscation? _obfuscation;
+  final Obfuscation _obfuscation;
   Uint8List _read = Uint8List(0);
   final List<int> key;
 
@@ -29,11 +29,12 @@ class BaseTransformer {
     buf.setRange(_read.length, length, l);
     _read = buf;
 
+    final temp = Uint8List(4);
     for (;;) {
       if (_read.length < 4) break;
 
-      final temp = Uint8List.sublistView(_read, 0, 4);
-      _obfuscation?.recv.encryptDecrypt(temp, 4);
+      temp.setRange(0, 4, _read);
+      _obfuscation.recv.encryptDecrypt(temp, 4);
       final length = temp.buffer.asByteData(0, 4).getInt32(0, Endian.little);
       if (length < 0) {
         Log.e("error: length $length.");
@@ -53,7 +54,8 @@ class BaseTransformer {
       } catch (e, s) {
         _streamController.addError(e, s);
         dispose();
-        Log.e('parse error: $e\n$s');
+        Log.e('parse error: $e\n$length, $_read\n$s');
+        return;
       }
 
       _read = _read.sublist(length);
