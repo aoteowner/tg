@@ -21,6 +21,7 @@ class BaseTransformer {
   final Obfuscation _obfuscation;
   Uint8List _read = Uint8List(0);
   final List<int> key;
+  int? _frameLength;
 
   void readFrame(Uint8List l) {
     final length = l.length + _read.length;
@@ -33,20 +34,26 @@ class BaseTransformer {
     for (;;) {
       if (_read.length < 4) break;
 
-      temp.setRange(0, 4, _read);
-      _obfuscation.recv.encryptDecrypt(temp, 4);
-      final length = temp.buffer.asByteData(0, 4).getInt32(0, Endian.little);
+      final length = _frameLength ??= () {
+        temp.setRange(0, 4, _read);
+        _obfuscation.recv.encryptDecrypt(temp, 4);
+        return temp.buffer.asByteData(0, 4).getInt32(0, Endian.little);
+      }();
+
       if (length < 0) {
         Log.e("error: length $length.");
         _streamController.addError("error: length $length.");
         dispose();
         _read = Uint8List(0);
+        _frameLength = null;
         return;
       }
+
       final end = length + 4;
       if (_read.length < end) break;
-      final buffer = Uint8List.fromList(_read.sublist(4, end));
-      _read = Uint8List.fromList(_read.sublist(end));
+      final buffer = _read.sublist(4, end);
+      _read = _read.sublist(end);
+      _frameLength = null;
 
       try {
         final frame = Frame.parse(buffer, _obfuscation, key);
