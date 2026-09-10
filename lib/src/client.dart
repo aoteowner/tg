@@ -59,7 +59,6 @@ final class AuthKeyData {
 enum ConnectionType {
   connectionStart,
   connectionSuccess,
-  connectionClosed,
   connectionDone,
   connectionTimeout,
 }
@@ -90,10 +89,6 @@ mixin TgClientInterface {
 
   void timeout(TgAuthClient delegate) {
     updateConnectionStatus(ConnectionType.connectionTimeout, delegate);
-  }
-
-  void connectionClosed(TgAuthClient delegate) {
-    updateConnectionStatus(ConnectionType.connectionClosed, delegate);
   }
 
   void onDone(TgAuthClient delegate) {
@@ -193,7 +188,6 @@ final class TgAuthClient {
 
   void onDone() {
     if (_isClosed) return;
-    close();
     client.onDone(this);
   }
 
@@ -235,6 +229,10 @@ final class TgAuthClient {
     }
   }
 
+  void sendMsgAck(MsgsAck msg, IdSeq idSeq) {
+    _socket?.add(encrypt(msg, idSeq, _tgTempSession));
+  }
+
   TlMethod wrapInLayer(TlMethod method, bool inited) {
     if (!inited) {
       method = InitConnectionMethod(
@@ -265,7 +263,6 @@ final class TgAuthClient {
   void close() {
     if (_isClosed) return;
     _isClosed = true;
-    client.connectionClosed(this);
     _socket?.destroy();
     _socket = null;
     _sub?.cancel();
@@ -281,7 +278,7 @@ final class PingTask {
 
   TgClientInterface get client => delegate.client;
   final TgAuthClient delegate;
-  bool get isClosed => _isClosed;
+  bool get isClosed => _isClosed || delegate.isClosed;
 
   Duration? _pingInterval;
 
@@ -304,7 +301,7 @@ final class PingTask {
   void _start() {
     final interval = _pingInterval;
     if (interval == null) return;
-    if (_isClosed) return;
+    if (isClosed) return;
 
     _ping(interval);
     _pingTimer?.cancel();
@@ -312,16 +309,14 @@ final class PingTask {
     _pingTimer = Timer(interval, () {
       if (pingKey == local) {
         _reconnect();
-        assert(nop.Log.e('timeout.'));
       } else {
         startPing();
-        assert(nop.Log.w('timeout ignore.'));
       }
     });
   }
 
   void _reconnect() {
-    if (_isClosed) return;
+    if (isClosed) return;
     client.timeout(delegate);
   }
 
@@ -330,7 +325,7 @@ final class PingTask {
     final id = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     _lastPingTask?.completeError();
 
-    if (_isClosed) return;
+    if (isClosed) return;
 
     final task = _lastPingTask = client.createTask(
       PingDelayDisconnectMethod(
@@ -351,7 +346,6 @@ final class PingTask {
 
   void close() {
     _isClosed = true;
-
     _pingTimer?.cancel();
     _pingTimer = null;
   }

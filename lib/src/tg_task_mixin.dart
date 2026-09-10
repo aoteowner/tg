@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:archive/archive.dart';
+import 'package:nop/nop.dart' as l;
 import 'package:tg_api/api.dart';
 
 import 'encoders.dart';
@@ -21,6 +22,8 @@ mixin TgTask {
   Object getKey(MtTask task) {
     return task.idSeq.id;
   }
+
+  void msgAck(MsgsAck msgAck) {}
 
   MtTask createTask(TlMethod method) {
     final task = MtTask(nextTaskId, method);
@@ -47,8 +50,19 @@ mixin TgTask {
 
   bool complete(Result result, Object id) {
     final task = _tasks.remove(id);
-
+    if (task != null) {
+      msgAck(MsgsAck(msgIds: [task.idSeq.id]));
+    }
     task?._complete(result);
+    return task != null;
+  }
+
+  bool completeError(Object id) {
+    final task = _tasks.remove(id);
+    if (task != null) {
+      msgAck(MsgsAck(msgIds: [task.idSeq.id]));
+    }
+    task?._completeError();
     return task != null;
   }
 
@@ -83,7 +97,14 @@ mixin HandleMessageMixin on TgTask {
       case BadServerSaltHashedab447b salt:
         updateSalt(salt.newServerSalt);
         removeAndCreateNew(msg.badMsgId);
+      case NewSessionCreated(serverSalt: var serverSalt):
+        updateSalt(serverSalt);
+        l.Log.w('$msg');
 
+      // case MsgsAck(:var msgIds):
+      //   for (var msgId in msgIds) {
+      //     completeError(msgId);
+      //   }
       case RpcResult():
         final result = msg.result;
         switch (result) {
@@ -137,6 +158,13 @@ final class MtTask {
   void _complete(Result value) {
     if (_completer.isCompleted) return;
     _completer.complete(value);
+  }
+
+  void _completeError() {
+    if (_completer.isCompleted) return;
+    _completer.complete(
+      Result.error(RpcError(errorCode: -1, errorMessage: 'msg ack: ${idSeq.id}.')),
+    );
   }
 
   void completeError() {

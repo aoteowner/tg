@@ -43,12 +43,12 @@ class BaseTransformer {
         _read = Uint8List(0);
         return;
       }
-
-      if (_read.length < length + 4) break;
-      _read = _read.sublist(4);
+      final end = length + 4;
+      if (_read.length < end) break;
+      final buffer = Uint8List.fromList(_read.sublist(4, end));
+      _read = Uint8List.fromList(_read.sublist(end));
 
       try {
-        final buffer = Uint8List.sublistView(_read, 0, length);
         final frame = Frame.parse(buffer, _obfuscation, key);
         _streamController.add(frame);
       } catch (e, s) {
@@ -58,7 +58,7 @@ class BaseTransformer {
         return;
       }
 
-      _read = _read.sublist(length);
+      // _read = _read.sublist(length);
     }
   }
 }
