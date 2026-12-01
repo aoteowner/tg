@@ -367,5 +367,4 @@ class AuthKeyClient extends MtprotoApiClient with TgTask {
 
   @override
   bool get preferEncryption => false;
-
 }

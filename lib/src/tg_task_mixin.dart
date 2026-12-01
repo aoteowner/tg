@@ -163,7 +163,9 @@ final class MtTask {
   void _completeError() {
     if (_completer.isCompleted) return;
     _completer.complete(
-      Result.error(RpcError(errorCode: -1, errorMessage: 'msg ack: ${idSeq.id}.')),
+      Result.error(
+        RpcError(errorCode: -1, errorMessage: 'msg ack: ${idSeq.id}.'),
+      ),
     );
   }
 
