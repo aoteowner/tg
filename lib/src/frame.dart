@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:tg/src/extensions.dart';
 import 'package:tg_api/tg_api.dart';
 
+import 'crypto.dart';
 import 'obfuscation.dart';
 import 'private.dart';
 
@@ -36,14 +37,32 @@ class Frame {
 
     //
 
+    final size = length ?? data.length;
+    final msgKey = Uint8List.sublistView(data, 8, 24);
     final decryptedData = encryptDecryptMessage(
-      data.sublist(24, length ?? data.length),
+      Uint8List.sublistView(data, 24, size),
       false,
       8,
       authKey,
-      data,
-      8,
+      msgKey,
+      0,
     );
+
+    // A frame is only accepted when its message key matches the decrypted body:
+    // without this check a desynchronised stream decrypts into garbage that
+    // fails somewhere deeper, or worse, decodes into an unrelated object.
+    final keyBytes = authKey is Uint8List
+        ? authKey
+        : Uint8List.fromList(authKey);
+    final hash = sha256Parts(
+      Uint8List.sublistView(keyBytes, 96, 128),
+      decryptedData,
+    );
+    for (var i = 0; i < 16; i++) {
+      if (hash[8 + i] != msgKey[i]) {
+        throw const FormatException('Message key mismatch.');
+      }
+    }
 
     final reader = BinaryReader(decryptedData);
 

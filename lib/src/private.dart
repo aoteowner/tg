@@ -1,11 +1,11 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:pointycastle/export.dart' show BlockCipher, KeyParameter;
 import 'package:tg/tg.dart';
 import 'package:tg_api/tg_api.dart';
 
 import 'crypto.dart';
-import 'encrypt.dart';
 import 'extensions.dart';
 
 final rng = Random();
@@ -54,48 +54,44 @@ Uint8List fromHexToUint8List(String value) {
 }
 
 Uint8List aesIgeEncryptDecrypt(Uint8List input, AesKeyIV keys, bool encrypt) {
-  assert(input.length % 16 == 0, 'AES_IGE input size not divisible by 16.');
-  final aes = AesEcb(Key(keys.key));
+  final length = input.length;
+  assert(length % 16 == 0, 'AES_IGE input size not divisible by 16.');
 
-  final output = Uint8List(input.length);
-  final prevBytes = Uint8List.fromList(keys.iv);
-  final span = input.buffer.asInt64List();
-  final sout = output.buffer.asInt64List();
-  final prev = prevBytes.buffer.asInt64List();
+  // One key schedule for the whole buffer: initializing per block is the most
+  // expensive part of AES-256 and a response frame can be a megabyte.
+  final cipher = BlockCipher('AES/ECB')..init(encrypt, KeyParameter(keys.key));
 
-  if (!encrypt) {
-    {
-      final temp = prev[2];
-      prev[2] = prev[0];
-      prev[0] = temp;
-    }
+  final output = Uint8List(length);
 
-    {
-      final temp = prev[3];
-      prev[3] = prev[1];
-      prev[1] = temp;
-    }
-  }
+  // IGE chains both the previous plaintext and the previous ciphertext block,
+  // both seeded by the iv.
+  final prevPlain = Uint8List.fromList(keys.iv.sublist(16, 32));
+  final prevCipher = Uint8List.fromList(keys.iv.sublist(0, 16));
 
-  if (encrypt) {
-    for (int i = 0, count = input.length ~/ 8; i < count;) {
-      sout[i] = span[i] ^ prev[0];
-      sout[i + 1] = span[i + 1] ^ prev[1];
-      aes.encrypt2(output, i * 8, 16, output, i * 8);
-      prev[0] = sout[i] ^= prev[2];
-      prev[1] = sout[i + 1] ^= prev[3];
-      prev[2] = span[i++];
-      prev[3] = span[i++];
-    }
-  } else {
-    for (int i = 0, count = input.length ~/ 8; i < count;) {
-      sout[i] = span[i] ^ prev[0];
-      sout[i + 1] = span[i + 1] ^ prev[1];
-      aes.decrypt2(output, i * 8, 16, output, i * 8);
-      prev[0] = sout[i] ^= prev[2];
-      prev[1] = sout[i + 1] ^= prev[3];
-      prev[2] = span[i++];
-      prev[3] = span[i++];
+  final block = Uint8List(16);
+  final encrypted = Uint8List(16);
+
+  for (var offset = 0; offset < length; offset += 16) {
+    if (encrypt) {
+      for (var i = 0; i < 16; i++) {
+        block[i] = input[offset + i] ^ prevCipher[i];
+      }
+      cipher.processBlock(block, 0, encrypted, 0);
+      for (var i = 0; i < 16; i++) {
+        output[offset + i] = encrypted[i] ^ prevPlain[i];
+      }
+      prevPlain.setRange(0, 16, input, offset);
+      prevCipher.setRange(0, 16, output, offset);
+    } else {
+      for (var i = 0; i < 16; i++) {
+        block[i] = input[offset + i] ^ prevPlain[i];
+      }
+      cipher.processBlock(block, 0, encrypted, 0);
+      for (var i = 0; i < 16; i++) {
+        output[offset + i] = encrypted[i] ^ prevCipher[i];
+      }
+      prevCipher.setRange(0, 16, input, offset);
+      prevPlain.setRange(0, 16, output, offset);
     }
   }
 

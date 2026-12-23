@@ -6,3 +6,4 @@ export 'src/dh.dart';
 export 'src/exceptions.dart';
 export 'src/tg_task_mixin.dart';
 export 'src/obfuscation.dart';
+export 'src/log.dart';
