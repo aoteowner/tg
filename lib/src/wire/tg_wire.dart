@@ -75,7 +75,7 @@ final class TgWire {
   final _backlog = <Uint8List>[];
   void Function(Uint8List bytes)? _sink;
 
-  Socket? _socket;
+  TgTransport? _socket;
   BaseTransformer? _transformer;
   StreamSubscription<Frame>? _frameSub;
   PingTask? _pingTask;
@@ -100,7 +100,7 @@ final class TgWire {
     if (_closed) return;
     onStart();
 
-    final socket = await dcOption.createSocket(proxySettings);
+    final socket = await dcOption.createTransport(proxySettings);
     if (_closed) {
       socket.destroy();
       return;
@@ -322,16 +322,109 @@ final class PingTask {
   }
 }
 
+/// Byte transport used by [TgWire], backed by a TCP socket or WebSocket.
+abstract interface class TgTransport implements Sink<List<int>> {
+  @override
+  void add(List<int> bytes);
+  @override
+  void close();
+  void destroy();
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List data) onData, {
+    void Function()? onDone,
+    void Function(Object error, StackTrace stack)? onError,
+  });
+}
+
+final class _TcpTransport implements TgTransport {
+  _TcpTransport(this._socket);
+
+  final Socket _socket;
+
+  @override
+  void add(List<int> bytes) => _socket.add(bytes);
+
+  @override
+  void close() => _socket.destroy();
+
+  @override
+  void destroy() => _socket.destroy();
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List data) onData, {
+    void Function()? onDone,
+    void Function(Object error, StackTrace stack)? onError,
+  }) {
+    return _socket
+        .map(Uint8List.fromList)
+        .listen(onData, onDone: onDone, onError: onError);
+  }
+}
+
+final class _WebSocketTransport implements TgTransport {
+  _WebSocketTransport(this._socket);
+
+  final WebSocket _socket;
+
+  @override
+  void add(List<int> bytes) => _socket.add(bytes);
+
+  @override
+  void close() => unawaited(_socket.close());
+
+  @override
+  void destroy() => unawaited(_socket.close());
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List data) onData, {
+    void Function()? onDone,
+    void Function(Object error, StackTrace stack)? onError,
+  }) {
+    final controller = StreamController<Uint8List>();
+    final sub = _socket.listen(
+      (dynamic data) {
+        if (data is List<int>) controller.add(Uint8List.fromList(data));
+      },
+      onDone: controller.close,
+      onError: (Object error, StackTrace stack) =>
+          controller.addError(error, stack),
+    );
+    return controller.stream.listen(
+      onData,
+      onDone: () {
+        unawaited(sub.cancel());
+        onDone?.call();
+      },
+      onError: onError,
+    );
+  }
+}
+
 extension on DcOption {
-  Future<Socket> createSocket(ProxySettings? proxy) async {
-    if (proxy case var proxy?) {
-      return SocksTCPClient.connect([proxy], InternetAddress(ipAddress), port);
-    } else {
-      return Socket.connect(
+  Future<TgTransport> createTransport(ProxySettings? proxy) async {
+    if (proxy != null) {
+      final socket = await SocksTCPClient.connect(
+        [proxy],
+        InternetAddress(ipAddress),
+        port,
+      );
+      return _TcpTransport(socket);
+    }
+    try {
+      final socket = await Socket.connect(
         ipAddress,
         port,
         timeout: const Duration(seconds: 5),
       );
+      return _TcpTransport(socket);
+    } catch (_) {
+      final host = ipv6 ? '[$ipAddress]' : ipAddress;
+      final ws = await WebSocket.connect(
+        'wss://$host:$port/apiws',
+      ).timeout(const Duration(seconds: 8));
+      return _WebSocketTransport(ws);
     }
   }
 }

@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:pointycastle/export.dart';
 import 'package:tg_api/account.dart';
@@ -92,4 +91,22 @@ Uint8List _random256() {
     bytes[i] = random.nextInt(256);
   }
   return bytes;
+}
+
+/// Computes the `new_password_hash` for `account.updatePasswordSettings`
+/// from the server supplied [Password.newAlgo].
+Uint8List computeNewPasswordHash(Password accountPassword, String password) {
+  final algo = accountPassword.newAlgo;
+  if (algo
+      is! PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow) {
+    throw StateError('Unsupported password KDF algorithm.');
+  }
+  final salt1 = algo.salt1;
+  final salt2 = algo.salt2;
+  final hash0 = sha256([...salt1, ...utf8.encode(password), ...salt1]);
+  final hash1 = sha256([...salt2, ...hash0, ...salt2]);
+  final pbkdf2 = PBKDF2KeyDerivator(HMac.withDigest(SHA512Digest()))
+    ..init(Pbkdf2Parameters(Uint8List.fromList(salt1), 100000, 64));
+  final derived = pbkdf2.process(Uint8List.fromList(hash1));
+  return Uint8List.fromList(sha256([...salt2, ...derived, ...salt2]));
 }

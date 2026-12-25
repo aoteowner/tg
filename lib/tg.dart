@@ -1,3 +1,4 @@
+export 'src/auth_crypto.dart';
 export 'src/auth_key.dart';
 export 'src/check2fa.dart';
 export 'src/client.dart';
