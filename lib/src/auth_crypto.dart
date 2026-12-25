@@ -7,15 +7,34 @@ import 'package:pointycastle/export.dart';
 /// Encrypts stored session keys with AES-256-GCM using a key held in the
 /// system keychain.
 abstract final class AuthCrypto {
-  static Uint8List? _key;
+  static final List<Uint8List> _keys = [];
 
-  static bool get ready => _key != null;
+  static bool get ready => _keys.isNotEmpty;
+
+  static Uint8List? get _key => _keys.firstOrNull;
 
   static void setKey(Uint8List key) {
     if (key.length != 32) {
       throw ArgumentError.value(key.length, 'key', 'Must be 32 bytes');
     }
-    _key = Uint8List.fromList(key);
+    _keys
+      ..clear()
+      ..add(Uint8List.fromList(key));
+  }
+
+  /// Adds a key that is only tried when decrypting older payloads.
+  static void addLegacyKey(Uint8List key) {
+    if (key.length != 32) return;
+    if (_keys.any((k) => _sameBytes(k, key))) return;
+    _keys.add(Uint8List.fromList(key));
+  }
+
+  static bool _sameBytes(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   static Uint8List randomBytes(int length) {
@@ -36,15 +55,25 @@ abstract final class AuthCrypto {
   }
 
   static String decryptString(String payload) {
-    final key = _key;
-    if (key == null) throw StateError('AuthCrypto key is not initialized');
+    if (_keys.isEmpty) throw StateError('AuthCrypto key is not initialized');
     final sep = payload.indexOf('.');
     if (sep <= 0) throw FormatException('Invalid encrypted payload');
     final iv = base64Decode(payload.substring(0, sep));
     final data = base64Decode(payload.substring(sep + 1));
-    final cipher = GCMBlockCipher(AESEngine())
-      ..init(false, AEADParameters(KeyParameter(key), 128, iv, Uint8List(0)));
-    final plain = cipher.process(data);
-    return utf8.decode(plain);
+    Object? lastError;
+    for (final key in _keys) {
+      try {
+        final cipher = GCMBlockCipher(AESEngine())
+          ..init(
+            false,
+            AEADParameters(KeyParameter(key), 128, iv, Uint8List(0)),
+          );
+        final plain = cipher.process(data);
+        return utf8.decode(plain);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw lastError ?? StateError('Unable to decrypt payload');
   }
 }
