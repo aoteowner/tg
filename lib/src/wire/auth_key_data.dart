@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:tg_api/api.dart';
 
 import '../auth_key.dart';
@@ -11,7 +13,20 @@ import '../obfuscation.dart';
 /// stream: a new socket needs [updateObf], and a new key exchange unless the
 /// key of the same data center is reused.
 final class AuthKeyData {
-  AuthKeyData();
+  AuthKeyData() : sessionId = _newSessionId();
+
+  static final _random = Random();
+
+  static int _newSessionId() {
+    final hi = _random.nextInt(1 << 31);
+    final lo = _random.nextInt(1 << 32);
+    return (hi << 32) | lo;
+  }
+
+  /// Stable MTProto session id for this client. Reusing it across TCP
+  /// reconnects avoids opening a second parallel main session for the same
+  /// auth key (which Telegram answers with AUTH_KEY_DUPLICATED).
+  final int sessionId;
 
   AuthorizationKey? _key;
   Obfuscation? _obfuscation;

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 import 'package:nop/nop.dart' as nop;
 import 'package:socks5_proxy/socks.dart';
 import 'package:tg_api/account.dart';
@@ -65,12 +64,6 @@ final class TgWire {
   final void Function() onConnected;
   final void Function() onDone;
   final void Function() onTimeout;
-
-  static final _random = Random();
-
-  /// A session id is an int64 that stays positive for the uint64 writer.
-  final _sessionId =
-      (_random.nextInt(1 << 31) << 32) | _random.nextInt(1 << 32);
 
   final _backlog = <Uint8List>[];
   void Function(Uint8List bytes)? _sink;
@@ -144,7 +137,7 @@ final class TgWire {
   /// turns, bytes arriving in between are kept.
   void _receive(Uint8List bytes) {
     if (_closed) return;
-    _pingTask?.pingKey = null;
+    _pingTask?.onData();
     final sink = _sink;
     if (sink == null) {
       _backlog.add(bytes);
@@ -184,13 +177,13 @@ final class TgWire {
       authData.encrypt(
         wrapInLayer(task.method, inited),
         task.idSeq,
-        _sessionId,
+        authData.sessionId,
       ),
     );
   }
 
   void sendMsgAck(MsgsAck msg, IdSeq idSeq) {
-    _socket?.add(authData.encrypt(msg, idSeq, _sessionId));
+    _socket?.add(authData.encrypt(msg, idSeq, authData.sessionId));
   }
 
   TlMethod wrapInLayer(TlMethod method, bool inited) {
@@ -245,7 +238,9 @@ final class TgWire {
     if (socket == null) return _closing = Future.value();
     return _closing = () async {
       try {
-        await socket.closeGracefully().timeout(const Duration(milliseconds: 800));
+        await socket.closeGracefully().timeout(
+          const Duration(milliseconds: 800),
+        );
       } catch (_) {
         socket.destroy();
       }
@@ -258,7 +253,9 @@ final class PingTask {
 
   final TgWire wire;
   Timer? _pingTimer;
+  Timer? _timeoutTimer;
   var _isClosed = false;
+  var _pingPending = false;
 
   bool get isClosed => _isClosed || wire.isClosed;
 
@@ -272,64 +269,81 @@ final class PingTask {
   void startPing() {
     final interval = _pingInterval;
     _pingTimer?.cancel();
+    _pingTimer = null;
+    _timeoutTimer?.cancel();
+    _timeoutTimer = null;
+    _pingPending = false;
     if (interval == null) return;
     if (isClosed) return;
 
     _pingTimer = Timer(interval, _start);
   }
 
-  Object? pingKey;
+  /// Any incoming bytes prove the peer is still responding. Cancel the
+  /// pending ping timeout and schedule the next ping.
+  void onData() {
+    if (!_pingPending) return;
+    startPing();
+  }
 
   void _start() {
     final interval = _pingInterval;
     if (interval == null) return;
     if (isClosed) return;
 
+    _pingPending = true;
     _ping(interval);
     _pingTimer?.cancel();
-    final local = pingKey = Object();
-    _pingTimer = Timer(interval, () {
-      if (pingKey == local) {
-        _reconnect();
-      } else {
-        startPing();
-      }
-    });
+    _pingTimer = null;
+
+    // The server keeps the session alive for disconnectDelay after the last
+    // packet it received. Wait a little longer before reconnecting so the old
+    // session is gone; otherwise the new TCP connection can trigger
+    // AUTH_KEY_DUPLICATED and invalidate the login.
+    final disconnectDelay = interval.inSeconds * 2;
+    _timeoutTimer?.cancel();
+    _timeoutTimer = Timer(Duration(seconds: disconnectDelay + 5), _reconnect);
   }
 
   void _reconnect() {
-    if (isClosed) return;
+    if (isClosed || !_pingPending) return;
+    _pingPending = false;
     wire.onTimeout();
   }
 
-  MtTask? _lastPingTask;
   Future<void> _ping(Duration interval) async {
     final id = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    _lastPingTask?.completeError();
 
     if (isClosed) return;
 
-    final task = _lastPingTask = wire.createTask(
+    final task = wire.createTask(
       PingDelayDisconnectMethod(
         pingId: id,
         disconnectDelay: interval.inSeconds * 2,
       ),
     );
 
-    final res = await task.future;
-    _lastPingTask = null;
-    assert(nop.Log.w('pong ${res.result?.msgId}'));
+    try {
+      final res = await task.future;
+      if (isClosed) return;
+      assert(nop.Log.w('pong ${res.result?.msgId}'));
 
-    if (res.result case Pong pong?) {
-      startPing();
-      assert(pong.pingId == id || nop.Log.e('ping error.'));
+      if (res.result case Pong pong?) {
+        if (_pingPending) startPing();
+        assert(pong.pingId == id || nop.Log.e('ping error.'));
+      }
+    } catch (_) {
+      // The connection is closing; the reconnect path owns cleanup.
     }
   }
 
   void close() {
     _isClosed = true;
+    _pingPending = false;
     _pingTimer?.cancel();
     _pingTimer = null;
+    _timeoutTimer?.cancel();
+    _timeoutTimer = null;
   }
 }
 
@@ -398,9 +412,9 @@ final class _WebSocketTransport implements TgTransport {
   @override
   Future<void> closeGracefully() async {
     try {
-      await _socket.close(WebSocketStatus.normalClosure).timeout(
-        const Duration(milliseconds: 800),
-      );
+      await _socket
+          .close(WebSocketStatus.normalClosure)
+          .timeout(const Duration(milliseconds: 800));
     } catch (_) {
       // The socket is unusable either way; do not block reconnecting forever.
     }
