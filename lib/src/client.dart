@@ -96,5 +96,5 @@ final class TgAuthClient {
 
   void sendMsgAck(MsgsAck msg, IdSeq idSeq) => _wire.sendMsgAck(msg, idSeq);
 
-  void close() => _wire.close();
+  Future<void> close() => _wire.close();
 }

@@ -226,10 +226,13 @@ final class TgWire {
     onDone();
   }
 
-  void close() {
-    if (_closed) return;
+  Future<void>? _closing;
+
+  Future<void> close() {
+    if (_closing case var closing?) return closing;
+    if (_closed) return Future.value();
     _closed = true;
-    _socket?.destroy();
+    final socket = _socket;
     _socket = null;
     _sink = null;
     _backlog.clear();
@@ -239,6 +242,14 @@ final class TgWire {
     _pingTask = null;
     _transformer?.dispose();
     _transformer = null;
+    if (socket == null) return _closing = Future.value();
+    return _closing = () async {
+      try {
+        await socket.closeGracefully().timeout(const Duration(milliseconds: 800));
+      } catch (_) {
+        socket.destroy();
+      }
+    }();
   }
 }
 
@@ -328,6 +339,7 @@ abstract interface class TgTransport implements Sink<List<int>> {
   void add(List<int> bytes);
   @override
   void close();
+  Future<void> closeGracefully();
   void destroy();
   StreamSubscription<Uint8List> listen(
     void Function(Uint8List data) onData, {
@@ -346,6 +358,16 @@ final class _TcpTransport implements TgTransport {
 
   @override
   void close() => _socket.destroy();
+
+  @override
+  Future<void> closeGracefully() async {
+    try {
+      await _socket.close().timeout(const Duration(milliseconds: 800));
+    } catch (_) {
+      _socket.destroy();
+      rethrow;
+    }
+  }
 
   @override
   void destroy() => _socket.destroy();
@@ -372,6 +394,17 @@ final class _WebSocketTransport implements TgTransport {
 
   @override
   void close() => unawaited(_socket.close());
+
+  @override
+  Future<void> closeGracefully() async {
+    try {
+      await _socket.close(WebSocketStatus.normalClosure).timeout(
+        const Duration(milliseconds: 800),
+      );
+    } catch (_) {
+      // The socket is unusable either way; do not block reconnecting forever.
+    }
+  }
 
   @override
   void destroy() => unawaited(_socket.close());

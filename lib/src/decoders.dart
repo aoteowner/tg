@@ -71,9 +71,17 @@ class BaseTransformer {
         final frame = Frame.parse(buffer, _obfuscation, key);
         _streamController.add(frame);
       } catch (e, s) {
-        Log.e('parse error: $e\n$length, $_end - $_start pending\n$s');
-        _fail('parse error: $e', e, s);
-        return;
+        // A message key mismatch means the stream is out of sync and cannot
+        // be trusted anymore. A TL deserialization error, on the other hand,
+        // is contained in this length-delimited frame: the frame boundary and
+        // cipher state are already known, so drop it and keep the connection.
+        if (e is FormatException && e.message == 'Message key mismatch.') {
+          Log.e('parse error: $e\n$length, $_end - $_start pending\n$s');
+          _fail('parse error: $e', e, s);
+          return;
+        }
+        Log.e('drop invalid frame: $e\n$length, $_end - $_start pending\n$s');
+        continue;
       }
     }
 
@@ -120,3 +128,4 @@ class BaseTransformer {
     _end += chunk.length;
   }
 }
+
