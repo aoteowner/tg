@@ -86,41 +86,44 @@ void main() {
   final key = _authKey();
   final auth = AuthorizationKey(0x1122334455667788, key, 0x1234);
 
-  test('drops an unknown TL constructor without closing the connection', () async {
-    final (obfuscation, encoder) = _wirePair(2);
-    final messages = <TlObject>[
-      const Pong(msgId: 1, pingId: 1),
-      const _UnknownConstructor(0x494c5055),
-      const Pong(msgId: 2, pingId: 2),
-    ];
-    final writer = BytesBuilder();
-    for (var i = 0; i < messages.length; i++) {
-      writer.add(
-        _encodeServerFrame(messages[i], IdSeq(1000 + i * 4, i, i), 7, auth),
+  test(
+    'drops an unknown TL constructor without closing the connection',
+    () async {
+      final (obfuscation, encoder) = _wirePair(2);
+      final messages = <TlObject>[
+        const Pong(msgId: 1, pingId: 1),
+        const _UnknownConstructor(0x494c5055),
+        const Pong(msgId: 2, pingId: 2),
+      ];
+      final writer = BytesBuilder();
+      for (var i = 0; i < messages.length; i++) {
+        writer.add(
+          _encodeServerFrame(messages[i], IdSeq(1000 + i * 4, i, i), 7, auth),
+        );
+      }
+      final wire = writer.takeBytes();
+      encoder.encryptDecrypt(wire, wire.length);
+
+      final transformer = BaseTransformer(obfuscation, key);
+      final frames = <Frame>[];
+      final errors = <Object>[];
+      var done = false;
+      final subscription = transformer.stream.listen(
+        frames.add,
+        onError: errors.add,
+        onDone: () => done = true,
       );
-    }
-    final wire = writer.takeBytes();
-    encoder.encryptDecrypt(wire, wire.length);
+      transformer.readFrame(wire);
+      await Future<void>.delayed(Duration.zero);
 
-    final transformer = BaseTransformer(obfuscation, key);
-    final frames = <Frame>[];
-    final errors = <Object>[];
-    var done = false;
-    final subscription = transformer.stream.listen(
-      frames.add,
-      onError: errors.add,
-      onDone: () => done = true,
-    );
-    transformer.readFrame(wire);
-    await Future<void>.delayed(Duration.zero);
-
-    expect(errors, isEmpty);
-    expect(done, isFalse);
-    expect(frames, hasLength(2));
-    expect((frames[0].message as Pong).pingId, 1);
-    expect((frames[1].message as Pong).pingId, 2);
-    await subscription.cancel();
-  });
+      expect(errors, isEmpty);
+      expect(done, isFalse);
+      expect(frames, hasLength(2));
+      expect((frames[0].message as Pong).pingId, 1);
+      expect((frames[1].message as Pong).pingId, 2);
+      await subscription.cancel();
+    },
+  );
 
   test('decrypts an aes ige view that is not 8 byte aligned', () {
     final plain = Uint8List(96);
@@ -231,4 +234,3 @@ class _UnknownConstructor extends TlObject {
   @override
   List<Object?> get props => [id];
 }
-

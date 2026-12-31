@@ -128,4 +128,3 @@ class BaseTransformer {
     _end += chunk.length;
   }
 }
-
